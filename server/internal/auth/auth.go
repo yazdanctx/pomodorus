@@ -40,6 +40,11 @@ const (
 	// Long enough to walk to another device, short enough that an old email in
 	// an inbox stops being a way in.
 	CodeTTL = 10 * time.Minute
+	// A code the operator minted by hand travels through a person: a message
+	// asking for it, the operator getting round to it, a reply. Ten minutes
+	// would expire mid-conversation. Attempts and the verify limits still
+	// apply, so the longer life buys no extra guesses.
+	ManualCodeTTL = time.Hour
 	// Fumbling the code is ordinary; guessing it is not. At the limit the code
 	// is invalidated rather than merely rejected.
 	MaxAttempts = 5
@@ -103,7 +108,9 @@ const globalKey = "server"
 type Service struct {
 	q     *db.Queries
 	clock clock.Clock
-	mail  mailer.Mailer
+	// Nil when codes are handed out by hand: RequestCode then mints nothing,
+	// and MintCode is the only way a code comes to exist.
+	mail mailer.Mailer
 
 	// A pepper, so that a database read alone does not hand anybody a pile of
 	// live codes: the stored hash is useless without it. Generated at boot and
@@ -140,10 +147,17 @@ func NewService(q *db.Queries, c clock.Clock, m mailer.Mailer) *Service {
 // It says nothing about whether the address has an account, because the
 // caller's response is identical either way — that is what stops this endpoint
 // being a way to find out who is registered here.
+//
+// With no mailer it validates the address and does nothing else. Minting a
+// code nobody can read would only supersede the one the operator handed over,
+// so a person who taps "send" again while waiting would lose it.
 func (s *Service) RequestCode(ctx context.Context, address string, from netip.Addr) error {
 	email, err := NormalizeEmail(address)
 	if err != nil {
 		return err
+	}
+	if s.mail == nil {
+		return nil
 	}
 	now := s.clock.Now()
 	since := ts(now.Add(-RateWindow))
@@ -207,6 +221,43 @@ func (s *Service) RequestCode(ctx context.Context, address string, from netip.Ad
 	s.globalDay.Allow(globalKey, now)
 
 	return s.mail.Send(ctx, codeMessage(email, code))
+}
+
+// MintCode is the operator's way in for somebody whose code cannot be mailed:
+// it mints a code for the address and returns it, for the operator to pass on.
+//
+// It is RequestCode without the limits and without the mail. The limits exist
+// to stop strangers spending the mail quota and walking lists of addresses,
+// and the only caller here is the operator on the loopback interface. The code
+// is otherwise an ordinary one — bound to the address, single use, superseding
+// any other, and destroyed after MaxAttempts wrong guesses.
+func (s *Service) MintCode(ctx context.Context, address string) (string, time.Time, error) {
+	email, err := NormalizeEmail(address)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	now := s.clock.Now()
+
+	if err := s.q.SupersedeCodesForEmail(ctx, db.SupersedeCodesForEmailParams{
+		Email: email, ConsumedAt: ts(now),
+	}); err != nil {
+		return "", time.Time{}, fmt.Errorf("supersede codes: %w", err)
+	}
+
+	code, err := newCode()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	expires := now.Add(ManualCodeTTL)
+	if _, err := s.q.CreateLoginCode(ctx, db.CreateLoginCodeParams{
+		Email:     email,
+		CodeHash:  s.hash(email, code),
+		CreatedAt: ts(now),
+		ExpiresAt: ts(expires),
+	}); err != nil {
+		return "", time.Time{}, fmt.Errorf("create code: %w", err)
+	}
+	return code, expires, nil
 }
 
 // Verify checks a code and, if it is good, creates the account if there is not

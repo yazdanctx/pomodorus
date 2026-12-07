@@ -142,7 +142,7 @@ func New(deps Deps) *Server {
 		q:          queries,
 		log:        deps.Log,
 		clock:      deps.Clock,
-		auth:       auth.NewService(queries, deps.Clock, deps.Mailer),
+		auth:       auth.NewService(queries, deps.Clock, mailerFor(deps)),
 		live:       deps.Live,
 		socketPing: deps.SocketPing,
 		client:     deps.Client,
@@ -164,6 +164,16 @@ func New(deps Deps) *Server {
 	s.routes()
 	s.handler = s.hardened(s.limited(s.mux))
 	return s
+}
+
+// mailerFor is the mailer login codes go out through, or none at all when the
+// operator hands them out by hand. A nil mailer is what tells auth not to mint
+// on request — see auth.Service.RequestCode.
+func mailerFor(deps Deps) mail.Mailer {
+	if deps.Config.ManualLoginCodes() {
+		return nil
+	}
+	return deps.Mailer
 }
 
 // newNotifier builds the pending-bell timers, or nothing.

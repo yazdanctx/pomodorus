@@ -114,6 +114,13 @@ replayed late is always accepted. The service worker caches the app shell and
 receives push; it does nothing else. See ADR 0007, which supersedes the
 offline half of ADR 0001.
 
+**Login codes can be handed out by hand.** `pomodorus code <email>`, run
+inside the app's container, asks the running server for a code over a
+loopback-only listener — only that process holds the secret codes are hashed
+with. `LOGIN_CODES=manual` turns mail off. The listener has no auth beyond
+being loopback; never publish it or bind it wider. See
+`docs/manual-login-codes.md`.
+
 **A blackhole is a session, not a mode.** Open-ended, credited for elapsed
 time up to a 16 hour cap, holding several tasks, and the one live session its
 inner pomodoros hang off. See ADR 0006 and `CONTEXT.md`.

@@ -4,6 +4,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -59,6 +61,19 @@ type Config struct {
 	// is the host's own email service. The same client runs in both, so what
 	// is exercised in development is the code path that ships.
 	SMTP SMTPConfig
+
+	// LoginCodes is how a login code reaches its owner: "email", or "manual"
+	// when there is no mail service and the operator hands codes out by hand.
+	// In manual mode asking for a code sends nothing and mints nothing; the
+	// only codes that exist are the ones the operator minted. See
+	// docs/manual-login-codes.md.
+	LoginCodes string
+
+	// AdminAddr is where the operator's endpoints listen. Loopback only, and
+	// that is the whole of their access control: inside a container it is
+	// reachable by `docker exec` and by nothing on any network, so the
+	// operator's command needs no secret and no route exposes it.
+	AdminAddr string
 
 	// How this server names itself to the browsers' push services. Absent in
 	// development, where most work has nothing to do with the bell reaching a
@@ -116,6 +131,8 @@ func Load() (Config, error) {
 			Password: env("SMTP_PASSWORD", ""),
 			From:     env("SMTP_FROM", "Pomodorus <no-reply@pomodorus.local>"),
 		},
+		LoginCodes: env("LOGIN_CODES", LoginCodesEmail),
+		AdminAddr:  env("ADMIN_ADDR", DefaultAdminAddr),
 		VAPID: VAPIDConfig{
 			Subject:    env("VAPID_SUBJECT", ""),
 			PublicKey:  env("VAPID_PUBLIC_KEY", ""),
@@ -131,6 +148,12 @@ func Load() (Config, error) {
 	}
 	if c.FastSessions && c.Env == "production" {
 		return c, fmt.Errorf("FAST_SESSIONS must never be set in production: it mints focus time out of nothing")
+	}
+	if c.LoginCodes != LoginCodesEmail && c.LoginCodes != LoginCodesManual {
+		return c, fmt.Errorf("LOGIN_CODES must be %s or %s, got %q", LoginCodesEmail, LoginCodesManual, c.LoginCodes)
+	}
+	if err := checkLoopback(c.AdminAddr); err != nil {
+		return c, err
 	}
 	if err := c.checkVAPID(); err != nil {
 		return c, err
@@ -198,6 +221,33 @@ func (c Config) checkVAPID() error {
 }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
+
+// The two ways a login code can reach its owner.
+const (
+	LoginCodesEmail  = "email"
+	LoginCodesManual = "manual"
+)
+
+// ManualLoginCodes says no code is mailed: the operator mints each one.
+func (c Config) ManualLoginCodes() bool { return c.LoginCodes == LoginCodesManual }
+
+// DefaultAdminAddr avoids the API's 8081 and anything else this machine runs.
+const DefaultAdminAddr = "127.0.0.1:8091"
+
+// checkLoopback refuses an operator address that something other than this
+// machine could reach. The endpoints behind it mint login codes for any
+// address without asking who is calling, so a wildcard or a routable address
+// here would be a way into every account.
+func checkLoopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("ADMIN_ADDR must be host:port, got %q", addr)
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("ADMIN_ADDR must be a loopback address such as %s, got %q: it mints login codes without asking who is calling", DefaultAdminAddr, addr)
+}
 
 func env(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
