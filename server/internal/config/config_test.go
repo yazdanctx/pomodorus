@@ -163,6 +163,57 @@ func TestLoad(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "codes are mailed and the operator listens on loopback by default",
+			env:  map[string]string{},
+			check: func(t *testing.T, c Config) {
+				if c.ManualLoginCodes() {
+					t.Error("codes must be mailed unless asked otherwise")
+				}
+				if c.AdminAddr != DefaultAdminAddr {
+					t.Errorf("AdminAddr = %q, want %q", c.AdminAddr, DefaultAdminAddr)
+				}
+			},
+		},
+		{
+			name: "codes can be handed out by hand",
+			env:  map[string]string{"LOGIN_CODES": "manual"},
+			check: func(t *testing.T, c Config) {
+				if !c.ManualLoginCodes() {
+					t.Error("LOGIN_CODES=manual did not turn mail off")
+				}
+			},
+		},
+		{
+			name:    "an unknown delivery is refused rather than assumed",
+			env:     map[string]string{"LOGIN_CODES": "sms"},
+			wantErr: true,
+		},
+		{
+			name: "the operator may listen on IPv6 loopback",
+			env:  map[string]string{"ADMIN_ADDR": "[::1]:9000"},
+			check: func(t *testing.T, c Config) {
+				if c.AdminAddr != "[::1]:9000" {
+					t.Errorf("AdminAddr = %q", c.AdminAddr)
+				}
+			},
+		},
+		{
+			// It mints a code for any address without asking who is calling.
+			name:    "an operator address on every interface is refused",
+			env:     map[string]string{"ADMIN_ADDR": ":8091"},
+			wantErr: true,
+		},
+		{
+			name:    "an operator address on a routable interface is refused",
+			env:     map[string]string{"ADMIN_ADDR": "10.0.0.5:8091"},
+			wantErr: true,
+		},
+		{
+			name:    "an operator address that is not host:port is refused",
+			env:     map[string]string{"ADMIN_ADDR": "localhost"},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -176,6 +227,7 @@ func TestLoad(t *testing.T) {
 				"ENV", "ADDR", "DATABASE_URL", "FAST_SESSIONS",
 				"VAPID_SUBJECT", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY",
 				"TRUST_PROXY_HEADERS", "TRUSTED_PROXY_HOPS",
+				"LOGIN_CODES", "ADMIN_ADDR",
 			} {
 				if _, ok := tc.env[k]; !ok {
 					t.Setenv(k, "")

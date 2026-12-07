@@ -179,6 +179,12 @@ func WithVAPID(publicKey string) Option {
 	}
 }
 
+// ManualCodes stands the server up with no mail service: asking for a code
+// sends nothing, and the operator mints codes by hand. See Harness.MintCode.
+func ManualCodes() Option {
+	return func(d *deployment) { d.cfg.LoginCodes = config.LoginCodesManual }
+}
+
 // WithClient builds a client into the server under test, which the binary
 // normally has and a test binary never does — `go test` embeds no dist.
 //
@@ -401,6 +407,36 @@ func (c *Client) SignIn(h *Harness, address string) {
 		"email": address,
 		"code":  h.LastCode(address),
 	}).ExpectStatus(http.StatusOK)
+}
+
+// Operator is the operator's response to POST /code, made through the same
+// handler the loopback listener serves.
+func (h *Harness) Operator(email string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	h.mu.RLock()
+	api := h.api
+	h.mu.RUnlock()
+	body, err := json.Marshal(map[string]string{"email": email})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	api.Admin().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/code", bytes.NewReader(body)))
+	return rec
+}
+
+// MintCode is the operator handing somebody a code: `pomodorus code <email>`.
+func (h *Harness) MintCode(email string) string {
+	h.t.Helper()
+	rec := h.Operator(email)
+	if rec.Code != http.StatusOK {
+		h.t.Fatalf("minting a code for %s: %d %s", email, rec.Code, rec.Body)
+	}
+	var minted httpapi.MintedCode
+	if err := json.Unmarshal(rec.Body.Bytes(), &minted); err != nil {
+		h.t.Fatal(err)
+	}
+	return minted.Code
 }
 
 // LastCode reads the six digits out of the most recent message to an address.
