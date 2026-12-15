@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Auth } from "@/lib/auth";
 import { copy, t } from "@/lib/copy";
+import { recallMe, recallTimer, rememberMe, rememberTimer } from "@/lib/last-known";
 import {
   faDate,
   faDateShort,
@@ -176,6 +177,21 @@ describe("a public profile", () => {
     expect(
       screen.getByRole("button", { name: new RegExp(copy.header.signOut) }),
     ).toBeTruthy();
+  });
+
+  it("forgets the account on the device when signing out, even if nothing after it gets through", async () => {
+    server();
+    rememberMe({ handle: "yazdan" });
+    rememberTimer({ session: null });
+    renderProfile("yazdan", { status: "authenticated", handle: "yazdan" });
+    const button = await screen.findByRole("button", {
+      name: new RegExp(copy.header.signOut),
+    });
+
+    await userEvent.click(button);
+
+    await waitFor(() => expect(recallMe()).toBeNull());
+    expect(recallTimer()).toBeNull();
   });
 
   it("offers no way out on somebody else's profile", async () => {

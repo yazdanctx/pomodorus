@@ -7,7 +7,8 @@ import {
   type ReactNode,
 } from "react";
 
-import { get, type ServerTimed } from "@/lib/api";
+import { ApiError, get, type ServerTimed } from "@/lib/api";
+import { forgetAccount, recallMe, rememberMe } from "@/lib/last-known";
 
 /**
  * Who the browser is, as far as the server is concerned.
@@ -54,25 +55,72 @@ export function AuthProvider({
   return <AuthContext value={value ?? fetched}>{children}</AuthContext>;
 }
 
+/** The first wait before asking again after a read that did not get through. */
+export const RETRY_FIRST_MS = 2_000;
+export const RETRY_MAX_MS = 60_000;
+
 function useFetchedAuth(disabled: boolean): AuthValue {
   const [auth, setAuth] = useState<Auth>({ status: "loading" });
 
-  const refresh = useCallback(async () => {
+  /**
+   * Asks the server, and reports whether the answer was a real one.
+   *
+   * Only a 401 means nobody is signed in. A request that never arrived, or a
+   * server having a bad moment, says nothing about who this is — so the last
+   * answer stands, and the caller keeps asking.
+   */
+  const check = useCallback(async (): Promise<boolean> => {
     try {
       const me = await get<ServerTimed & { handle: string | null }>("/api/me");
+      rememberMe({ handle: me.handle });
       setAuth({ status: "authenticated", handle: me.handle });
-    } catch {
-      // Not signed in, and a request that never arrived, resolve the same way:
-      // neither says who you are, and the safe reading is the one that leaves
-      // a way back in on screen.
-      setAuth({ status: "anonymous" });
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        forgetAccount();
+        setAuth({ status: "anonymous" });
+        return true;
+      }
+      const known = recallMe();
+      setAuth(
+        known ? { status: "authenticated", handle: known.handle } : { status: "anonymous" },
+      );
+      return false;
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    await check();
+  }, [check]);
+
+  // Asked at mount, and again — backing off — until a real answer arrives.
+  // The connection coming back is the best moment, so it is also asked then.
   useEffect(() => {
     if (disabled) return;
-    void refresh();
-  }, [disabled, refresh]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let wait = RETRY_FIRST_MS;
+
+    const attempt = async () => {
+      clearTimeout(timer);
+      const settled = await check();
+      if (cancelled || settled) return;
+      timer = setTimeout(() => void attempt(), wait);
+      wait = Math.min(wait * 2, RETRY_MAX_MS);
+    };
+    const online = () => {
+      wait = RETRY_FIRST_MS;
+      void attempt();
+    };
+
+    void attempt();
+    window.addEventListener("online", online);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener("online", online);
+    };
+  }, [disabled, check]);
 
   return { ...auth, refresh };
 }
