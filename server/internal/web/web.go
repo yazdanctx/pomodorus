@@ -96,6 +96,16 @@ func (s *spa) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f, err := s.files.Open("/" + name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			// A fingerprinted file that is not here is a build this binary
+			// does not carry — a tab opened before a deploy, asking for a
+			// chunk that has since gone. It must fail as a load, which the
+			// client recovers from by reloading, and not arrive as the shell:
+			// HTML handed to a <script> is a syntax error nothing can catch.
+			if strings.HasPrefix(name, "assets/") {
+				w.Header().Set("Cache-Control", "no-cache")
+				http.NotFound(w, r)
+				return
+			}
 			// A client-side route, not a missing asset.
 			s.index(w, r)
 			return
