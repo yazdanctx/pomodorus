@@ -1,6 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { forgetAccount, recallTimer, rememberMe, rememberTimer } from "@/lib/last-known";
 import { useSession, type Session } from "@/lib/session";
 import { renderAt, SIGNED_IN } from "@/test/render";
 
@@ -245,5 +246,76 @@ describe("the live timer", () => {
     expect(FakeSocket.last.closed).toBe(true);
     // An unmount is not a drop, so nothing chases it.
     expect(FakeSocket.opened).toHaveLength(1);
+  });
+});
+
+describe("a timer read that does not get through", () => {
+  beforeEach(() => {
+    FakeSocket.opened = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    // The account this device last heard from.
+    rememberMe({ handle: SIGNED_IN.status === "authenticated" ? SIGNED_IN.handle : null });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A network that drops every request until `online` says otherwise. */
+  function flaky(session: Session | null) {
+    const line = { up: false };
+    const fetched = vi.fn(async () => {
+      if (!line.up) throw new TypeError("connection reset");
+      return new Response(
+        JSON.stringify({ session, cycle: { count: 2 }, intervals: CLASSIC, serverNow: NOW }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetched);
+    return { line, fetched };
+  }
+
+  it("keeps showing the last timer the server gave, instead of a start button", async () => {
+    rememberTimer(timerFrame(workSession({ id: "kept" })).timer);
+    flaky(null);
+
+    renderAt(<Probe />, { auth: SIGNED_IN });
+
+    await screen.findByText(new RegExp(`^kept ends ${NOW + 25 * 60_000}`));
+  });
+
+  it("is no timer when nothing was ever kept", async () => {
+    flaky(null);
+
+    renderAt(<Probe />, { auth: SIGNED_IN });
+
+    await screen.findByText(/^idle/);
+  });
+
+  it("asks again the moment the connection comes back", async () => {
+    rememberTimer(timerFrame(workSession({ id: "kept" })).timer);
+    const { line } = flaky(workSession({ id: "fresh" }));
+    renderAt(<Probe />, { auth: SIGNED_IN });
+    await screen.findByText(/^kept/);
+
+    line.up = true;
+    window.dispatchEvent(new Event("online"));
+
+    await screen.findByText(/^fresh/);
+  });
+
+  it("keeps every answer that does arrive, for the next time one does not", async () => {
+    api(workSession({ id: "arrived" }));
+    renderAt(<Probe />, { auth: SIGNED_IN });
+    await screen.findByText(/^arrived/);
+
+    expect(recallTimer()).toMatchObject({ session: { id: "arrived" } });
+  });
+
+  it("never shows a kept timer to somebody signed out", async () => {
+    rememberTimer(timerFrame(workSession({ id: "kept" })).timer);
+    forgetAccount();
+    flaky(null);
+
+    renderAt(<Probe />, { auth: SIGNED_IN });
+
+    await screen.findByText(/^idle/);
   });
 });

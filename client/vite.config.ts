@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import { fileURLToPath, URL } from "node:url";
 
 import { manifestJSON } from "./src/manifest";
@@ -13,6 +14,59 @@ const API = "http://localhost:8081";
 const MANIFEST = "/manifest.webmanifest";
 
 const WORKER = "/sw.js";
+
+const BOOT = "/boot.js";
+
+/** Bundles one entry into a classic script, with build-time constants defined. */
+async function classicScript(entry: string, define: Record<string, string> = {}) {
+  const built = await build({
+    entryPoints: [entry],
+    bundle: true,
+    // A classic script, so neither the worker nor the guard needs
+    // `type: "module"` and every browser can run them.
+    format: "iife",
+    target: "es2022",
+    minify: true,
+    write: false,
+    define,
+  });
+  return built.outputFiles[0]?.text ?? "";
+}
+
+/**
+ * Serves `/boot.js` and loads it ahead of the app — see src/boot.ts.
+ *
+ * Its own file rather than an inline script because the content security
+ * policy allows none, and its own bundle for the reason the worker is: it has
+ * to run before, and without, the app it guards.
+ */
+function bootGuard(): Plugin {
+  const bundle = () => classicScript("src/boot-entry.ts");
+  return {
+    name: "pomodorus:boot-guard",
+    transformIndexHtml() {
+      // First in <head>, and blocking, so it is listening before the app's
+      // script can fail. It is a couple of kilobytes and kept by the worker.
+      return [{ tag: "script", attrs: { src: BOOT }, injectTo: "head-prepend" }];
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split("?")[0] !== BOOT) return next();
+        bundle().then(
+          (source) => {
+            res.setHeader("Content-Type", "text/javascript");
+            res.setHeader("Cache-Control", "no-cache");
+            res.end(source);
+          },
+          (error: unknown) => next(error),
+        );
+      });
+    },
+    async generateBundle() {
+      this.emitFile({ type: "asset", fileName: BOOT.slice(1), source: await bundle() });
+    },
+  };
+}
 
 /**
  * Serves the manifest in dev and writes it into the build.
@@ -57,28 +111,17 @@ function webManifest(): Plugin {
  * them to drift.
  */
 function serviceWorker(): Plugin {
-  const bundle = async () => {
-    const built = await build({
-      entryPoints: ["src/sw.ts"],
-      bundle: true,
-      // A classic script, so `navigator.serviceWorker.register` needs no
-      // `{ type: "module" }` and every browser can run it.
-      format: "iife",
-      target: "es2022",
-      minify: true,
-      write: false,
-    });
-    return built.outputFiles[0]?.text ?? "";
-  };
-
   return {
     name: "pomodorus:service-worker",
+    // After every other plugin has emitted, so the bundle it lists is whole.
+    enforce: "post",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         if (req.url?.split("?")[0] !== WORKER) return next();
         // Rebuilt per request rather than watched: it is one small file, and
         // a worker that is stale in dev is an afternoon nobody gets back.
-        bundle().then(
+        // With no shell compiled in, it caches nothing in dev.
+        classicScript("src/sw.ts").then(
           (source) => {
             res.setHeader("Content-Type", "text/javascript");
             res.setHeader("Cache-Control", "no-cache");
@@ -88,18 +131,43 @@ function serviceWorker(): Plugin {
         );
       });
     },
-    async generateBundle() {
+    async generateBundle(_, bundle) {
+      // What is fetched ahead, at install: what it takes for the app to run
+      // at all — its scripts and styles, the guard and the manifest. Fonts
+      // and pictures are kept the first time they are shown instead: they
+      // are most of the weight, and a download of everything on a metered,
+      // filtered line is a cost somebody pays for a banner they may never
+      // see. Fingerprinted names change with their content, so the list is
+      // its own version, along with the bytes of the two fixed files in it.
+      const shell = [
+        ...Object.keys(bundle)
+          .filter((name) => /^assets\/.*\.(js|css)$/.test(name))
+          .map((name) => "/" + name),
+        BOOT,
+        MANIFEST,
+      ].sort();
+
+      const version = createHash("sha256");
+      for (const path of shell) {
+        version.update(path);
+        const file = bundle[path.slice(1)];
+        if (file?.type === "asset") version.update(file.source);
+      }
+
       this.emitFile({
         type: "asset",
         fileName: WORKER.slice(1),
-        source: await bundle(),
+        source: await classicScript("src/sw.ts", {
+          __SHELL__: JSON.stringify(shell),
+          __SHELL_VERSION__: JSON.stringify(version.digest("hex").slice(0, 16)),
+        }),
       });
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), webManifest(), serviceWorker()],
+  plugins: [react(), tailwindcss(), webManifest(), bootGuard(), serviceWorker()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

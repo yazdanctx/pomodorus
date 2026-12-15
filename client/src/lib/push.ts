@@ -56,21 +56,28 @@ export function pushSupported(): boolean {
 /**
  * Registers the service worker, once, at boot.
  *
- * Separate from subscribing because it is not a decision: the worker is how a
- * push is received at all, and registering it asks the user nothing. What asks
- * is `enableNotifications`, at the moment somebody starts a session.
+ * Separate from subscribing because it is not a decision: the worker keeps the
+ * app shell so the app opens on a line that cannot fetch it, and it is how a
+ * push is received at all. Registering it asks the user nothing. What asks is
+ * `enableNotifications`, at the moment somebody starts a session.
+ *
+ * Registered wherever a worker can run, push or no push: the shell is worth
+ * keeping on a browser that will never be notified.
  */
 export async function registerWorker(): Promise<void> {
-  if (!pushSupported()) return;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   try {
     const registration = await navigator.serviceWorker.register(WORKER);
     // A device that subscribed on an earlier visit still has its subscription,
     // and the worker will still be pushed on it. Reading that back at boot is
     // what lets the in-tab alarm know, at the bell, which of the two of them
     // is announcing it.
-    subscribed = (await registration.pushManager.getSubscription()) !== null;
+    if (pushSupported()) {
+      subscribed = (await registration.pushManager.getSubscription()) !== null;
+    }
   } catch {
-    // A worker that will not register costs notifications and nothing else.
+    // A worker that will not register costs the kept shell and notifications,
+    // and nothing else.
   }
 }
 

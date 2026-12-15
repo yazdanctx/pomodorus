@@ -10,6 +10,8 @@ import { post } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { copy, t } from "@/lib/copy";
 import { enDigits, faDigits } from "@/lib/format";
+import { forgetAccount } from "@/lib/last-known";
+import { retryImport } from "@/lib/retry-import";
 import {
   DEFAULT_RANGE,
   RANGES,
@@ -29,7 +31,8 @@ import {
  * there is one placeholder, not two in sequence.
  */
 const FocusChart = lazy(async () => ({
-  default: (await import("@/components/profile/focus-chart")).FocusChart,
+  default: (await retryImport(() => import("@/components/profile/focus-chart")))
+    .FocusChart,
 }));
 
 /**
@@ -198,6 +201,9 @@ function SignOut() {
 
   async function signOut() {
     await post("/api/auth/sign-out");
+    // Before asking who this is now: an answer that does not get through
+    // would otherwise be stood in for by the account that just left.
+    forgetAccount();
     await auth.refresh();
     // Away from a page that is about to stop being yours: the profile still
     // reads, but the button that was just pressed would vanish under the

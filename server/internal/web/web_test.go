@@ -59,3 +59,35 @@ func TestFingerprintedAssetsAreCachedForever(t *testing.T) {
 		t.Errorf("a fingerprinted asset is served %q", got)
 	}
 }
+
+// A missing fingerprinted file is a build the client no longer has — a tab
+// opened before a deploy asking for a chunk that is gone. Answering with the
+// shell would hand a <script> an HTML page: a 200 the browser cannot run, which
+// fails as a syntax error instead of the load failure the client knows how to
+// recover from.
+func TestAMissingAssetIsNotFoundRatherThanTheShell(t *testing.T) {
+	res := serve(t, "/assets/profile-gone999.js")
+
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", res.StatusCode)
+	}
+	if got := res.Header.Get("Content-Type"); got == "text/html; charset=utf-8" {
+		t.Errorf("a missing asset was answered with the shell")
+	}
+	// Never cached: the same URL may exist on the next deploy's rollback.
+	if got := res.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("Cache-Control %q, want no-cache", got)
+	}
+}
+
+// Client-side routes are still the shell, which is what the rule above must
+// not take away.
+func TestAnUnknownRouteIsStillTheShell(t *testing.T) {
+	res := serve(t, "/u/somebody")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want 200", res.StatusCode)
+	}
+	if got := res.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type %q, want the shell", got)
+	}
+}

@@ -6,10 +6,14 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 
 import { get, post, type ServerTimed } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { copy } from "@/lib/copy";
 import { CLASSIC, type Intervals } from "@/lib/intervals";
+import { recallTimer, rememberTimer } from "@/lib/last-known";
+import { serverNow } from "@/lib/server-clock";
 import { isTimerFrame, useSocket, type Frame } from "@/lib/socket";
 
 export type Kind = "work" | "shortBreak" | "longBreak";
@@ -112,6 +116,28 @@ export type SessionValue = {
   reload: () => Promise<void>;
 };
 
+/** The kept payload, if it has the shape of one. Editable storage is not trusted. */
+function keptPayload(): SessionPayload | null {
+  const kept = recallTimer();
+  if (!kept || typeof kept !== "object") return null;
+  const payload = kept as Partial<SessionPayload>;
+  if (
+    !("session" in payload) ||
+    typeof payload.serverNow !== "number" ||
+    typeof payload.cycle?.count !== "number" ||
+    typeof payload.intervals?.perCycle !== "number"
+  ) {
+    return null;
+  }
+  return payload as SessionPayload;
+}
+
+const tehranDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran" });
+
+function sameTehranDay(a: number, b: number): boolean {
+  return tehranDay.format(a) === tehranDay.format(b);
+}
+
 /** Whether a session is one of the two kinds of rest. */
 export function isBreak(session: Session): boolean {
   return session.kind !== "work";
@@ -195,12 +221,30 @@ function useFetchedSession(disabled: boolean): SessionValue {
     setCycle(payload.cycle);
     setIntervals(payload.intervals);
     setToday(payload.today);
+    rememberTimer(payload);
     return payload.session;
   }, []);
 
   const reload = useCallback(async () => {
     receive(await get<SessionPayload>("/api/session"));
   }, [receive]);
+
+  // The read failed: the last answer stands in, and goes on counting down,
+  // because a session is instants rather than a clock. Only with nothing kept
+  // is it "no timer" — the honest reading for a device that has never heard.
+  const fallBack = useCallback(() => {
+    const kept = keptPayload();
+    if (!kept) {
+      setSession((current) => (current === undefined ? null : current));
+      return;
+    }
+    setSession(kept.session);
+    setCycle(kept.cycle);
+    setIntervals(kept.intervals);
+    // A day total from another Tehran day is not today's; unknown is.
+    setToday(sameTehranDay(kept.serverNow, serverNow()) ? kept.today : undefined);
+    toast(copy.offline.indicator, { id: "offline" });
+  }, []);
 
   // Nobody signed in has no timer to ask about, and asking would only be a
   // 401. Asking again when they sign in is what makes the answer arrive
@@ -218,8 +262,8 @@ function useFetchedSession(disabled: boolean): SessionValue {
       setToday(undefined);
       return;
     }
-    void reload().catch(() => setSession(null));
-  }, [disabled, signedIn, reload]);
+    void reload().catch(fallBack);
+  }, [disabled, signedIn, reload, fallBack]);
 
   // One timer, on every device at once.
   //
@@ -251,8 +295,14 @@ function useFetchedSession(disabled: boolean): SessionValue {
     const refresh = () => {
       if (document.visibilityState === "visible") void reload().catch(() => {});
     };
+    // And the connection coming back is the same case as the tab coming back.
+    const online = () => void reload().catch(() => {});
     document.addEventListener("visibilitychange", refresh);
-    return () => document.removeEventListener("visibilitychange", refresh);
+    window.addEventListener("online", online);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", online);
+    };
   }, [disabled, signedIn, reload]);
 
   const start = useCallback(
