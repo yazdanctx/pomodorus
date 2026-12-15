@@ -291,6 +291,15 @@ describe("the service worker", () => {
     expect(register).toHaveBeenCalledWith("/sw.js");
   });
 
+  it("is registered where push is not, because it also keeps the app shell", async () => {
+    const { register } = browser();
+    Reflect.deleteProperty(globalThis, "PushManager");
+
+    await registerWorker();
+
+    expect(register).toHaveBeenCalledWith("/sw.js");
+  });
+
   it("is not registered where it cannot be", async () => {
     const { register } = browser({ canPush: false });
 

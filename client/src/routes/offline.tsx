@@ -7,11 +7,10 @@ import { cn } from "@/lib/utils";
 /**
  * The navigation fallback for a page opened with no network.
  *
- * Nothing reaches it yet. The app does have a service worker — it is what
- * receives a push with no tab open — but it deliberately caches nothing, since
- * offline is out of scope here in a way it was not in v1. The page is kept
- * because it is v1 markup and copy that would otherwise have to be
- * reconstructed the day that changes.
+ * Nothing reaches it yet. The service worker keeps the app shell, so a page
+ * opened with no network is the app itself, from the cache, and never this.
+ * The page is kept because it is v1 markup and copy that would otherwise have
+ * to be reconstructed the day something does need it.
  *
  * The heading's `text-2xl font-black` is v1's, ported verbatim. It is not a
  * row in the type scale in docs/design-tokens.md because that table records

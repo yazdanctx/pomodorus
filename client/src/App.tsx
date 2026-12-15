@@ -1,6 +1,7 @@
 import { Route, Routes } from "react-router";
 
 import { Alarm } from "@/components/alarm";
+import { RouteBoundary } from "@/components/error-boundary";
 import { NavBar } from "@/components/nav-bar";
 import { RequireHandle } from "@/components/require-handle";
 import { Toaster } from "@/components/ui/sonner";
@@ -42,23 +43,27 @@ export function App({
                 while you are on the landing page still has to reach you. */}
             <Alarm />
             <NavBar />
-            <Routes>
-              <Route path="/" element={<LandingRoute />} />
-              <Route path="/login" element={<LoginRoute />} />
-              <Route
-                path="/app"
-                element={
-                  <RequireHandle>
-                    <TimerRoute />
-                  </RequireHandle>
-                }
-              />
-              <Route path="/u/:handle" element={<ProfileRoute />} />
-              <Route path="/offline" element={<OfflineRoute />} />
-              {/* An unknown path is a mistyped or stale link, and the landing
-                  is the only page that explains what this is. */}
-              <Route path="*" element={<LandingRoute />} />
-            </Routes>
+            {/* Inside the frame and below the bell, so a screen that breaks
+                breaks alone: the nav and a ringing timer stay up around it. */}
+            <RouteBoundary>
+              <Routes>
+                <Route path="/" element={<LandingRoute />} />
+                <Route path="/login" element={<LoginRoute />} />
+                <Route
+                  path="/app"
+                  element={
+                    <RequireHandle>
+                      <TimerRoute />
+                    </RequireHandle>
+                  }
+                />
+                <Route path="/u/:handle" element={<ProfileRoute />} />
+                <Route path="/offline" element={<OfflineRoute />} />
+                {/* An unknown path is a mistyped or stale link, and the landing
+                    is the only page that explains what this is. */}
+                <Route path="*" element={<LandingRoute />} />
+              </Routes>
+            </RouteBoundary>
           </div>
         </TooltipProvider>
       </SessionProvider>

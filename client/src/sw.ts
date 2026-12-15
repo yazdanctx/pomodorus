@@ -1,11 +1,20 @@
 /**
- * The service worker, which exists for one reason: the bell reaching you with
- * the app fully closed.
+ * The service worker. It does two jobs: it keeps the app shell, so the app
+ * opens on a connection that cannot fetch it, and it receives push, so the bell
+ * reaches you with the app fully closed.
  *
- * It caches nothing. Offline is out of scope for this app — see AGENTS.md —
- * and a worker that quietly serves yesterday's bundle is a class of bug that
- * costs more than it ever saves here. Push, and the tap on the notification
- * that follows it, is the whole of the job.
+ * The shell is the page and the build's scripts and styles. Which files those
+ * are is decided at build time and compiled in as `__SHELL__`, so every deploy
+ * is a byte-different worker: the browser installs it, it fetches the new build
+ * into a new cache, and the old one is dropped. Fonts and pictures are kept the
+ * first time they are shown rather than fetched ahead — they are most of the
+ * weight, and the line this is for is metered. In development the list is empty and the worker touches no
+ * request at all — a stale dev bundle is an afternoon nobody gets back.
+ *
+ * What it does not do is serve yesterday's app to somebody who can reach today's
+ * — the fault v1's worker had. The page is always asked of the network first;
+ * the cached copy answers only when the network fails, or is too slow to be
+ * worth waiting for on a filtered line. See ADR 0007.
  *
  * It is bundled separately from the app and served at `/sw.js`, because a
  * worker's scope is the directory it is served from and this one has to see
@@ -43,16 +52,141 @@ type Bell = {
   kind: string;
 };
 
+/** The files fetched ahead at install, compiled in by the bundler. Absent in dev. */
+declare const __SHELL__: string[] | undefined;
+declare const __SHELL_VERSION__: string | undefined;
+
+const SHELL: readonly string[] =
+  typeof __SHELL__ === "undefined" ? [] : __SHELL__;
+
+const PREFIX = "pomodorus-shell-";
+export const CACHE =
+  PREFIX + (typeof __SHELL_VERSION__ === "undefined" ? "dev" : __SHELL_VERSION__);
+
+/** The page every route is, stored once. Routes differ only in link-preview tags. */
+export const PAGE = "/";
+
+/**
+ * How long a page load waits on the network before the cached one answers.
+ *
+ * Long enough that a working connection always wins and nobody is handed an
+ * old build for nothing; short enough that a line that is silently dropping
+ * packets does not leave the app blank while it makes up its mind.
+ */
+export const PAGE_TIMEOUT_MS = 4_000;
+
 // A new worker takes over immediately rather than waiting for every tab to
-// close. There is no cache for the old one to be serving, so there is nothing
-// a graceful handover would protect.
-sw.addEventListener("install", () => {
+// close. A tab still running the previous build may ask for a chunk only the
+// old cache held; that is a failed import, which the app answers by reloading
+// into the new one.
+sw.addEventListener("install", (event) => {
   void sw.skipWaiting();
+  event.waitUntil(precache());
 });
 
 sw.addEventListener("activate", (event) => {
-  event.waitUntil(sw.clients.claim());
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith(PREFIX) && key !== CACHE)
+          .map((key) => caches.delete(key)),
+      );
+      await sw.clients.claim();
+    })(),
+  );
 });
+
+/**
+ * Fills the new cache, one file at a time and forgiving of each.
+ *
+ * Installing on a line that drops a request now and then must still install:
+ * a file that fails here is fetched, and kept, the first time the app asks for
+ * it. A fingerprinted file the old cache already holds is taken from there
+ * rather than downloaded again, since its name is its content.
+ */
+async function precache() {
+  if (SHELL.length === 0) return;
+  const cache = await caches.open(CACHE);
+  await Promise.allSettled(
+    [PAGE, ...SHELL].map(async (path) => {
+      const kept = path.startsWith("/assets/") ? await caches.match(path) : undefined;
+      const response = kept ?? (await fetch(path, { cache: "no-cache" }));
+      if (response.ok) await cache.put(path, response);
+    }),
+  );
+}
+
+sw.addEventListener("fetch", (event) => {
+  if (SHELL.length === 0) return;
+  const { request } = event;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== sw.location.origin) return;
+  // The API and the socket are live facts, never cached: a stale answer about
+  // the timer is worse than no answer. And the worker is its own update check.
+  if (url.pathname.startsWith("/api/") || url.pathname === "/ws") return;
+  if (url.pathname === "/sw.js") return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(page(request));
+  } else if (url.pathname.startsWith("/assets/")) {
+    event.respondWith(fingerprinted(request));
+  } else {
+    event.respondWith(fixed(request, event));
+  }
+});
+
+/** The network's page when it answers in time, the kept one when it does not. */
+async function page(request: Request): Promise<Response> {
+  const cache = await caches.open(CACHE);
+  const kept = await cache.match(PAGE);
+
+  const network = fetch(request).then(async (response) => {
+    if (response.ok && response.headers.get("Content-Type")?.startsWith("text/html")) {
+      await cache.put(PAGE, response.clone());
+    }
+    return response;
+  });
+
+  // Nothing kept yet: the network is all there is, error pages included.
+  if (!kept) return network;
+
+  // A server that answers with an error is no better than one that does not
+  // answer: the proxy's 502 is a blank page of its own.
+  return Promise.race([
+    network.then(
+      (response) => (response.ok ? response : kept),
+      () => kept,
+    ),
+    new Promise<Response>((resolve) => setTimeout(() => resolve(kept), PAGE_TIMEOUT_MS)),
+  ]);
+}
+
+/** A file named for its content never changes, so a kept copy is always right. */
+async function fingerprinted(request: Request): Promise<Response> {
+  const kept = await caches.match(request);
+  if (kept) return kept;
+  const response = await fetch(request);
+  if (response.ok) {
+    const cache = await caches.open(CACHE);
+    await cache.put(request, response.clone());
+  }
+  return response;
+}
+
+/** Fonts, icons and the guard: the kept copy now, a fresh one for next time. */
+async function fixed(request: Request, event: FetchEvent): Promise<Response> {
+  const cache = await caches.open(CACHE);
+  const kept = await cache.match(request);
+  const fresh = fetch(request).then(async (response) => {
+    if (response.ok) await cache.put(request, response.clone());
+    return response;
+  });
+  event.waitUntil(fresh.catch(() => {}));
+  return kept ?? fresh;
+}
 
 sw.addEventListener("push", (event) => {
   event.waitUntil(announce(read(event.data)));
